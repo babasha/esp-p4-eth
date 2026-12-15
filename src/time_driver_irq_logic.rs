@@ -8,7 +8,7 @@
 //! `time_driver_irq.rs` re-exports the constants from this module so a
 //! mismatch between the two files would fail to compile.
 
-use crate::clic;
+use crate::{clic, systimer};
 
 /// CPU INT line for SYSTIMER_TARGET0. CLIC supports lines 1..31.
 pub const CPU_INT_LINE_SYSTIMER: u8 = 1;
@@ -45,10 +45,106 @@ pub const fn mcause_code(mcause: u32) -> u8 {
     (mcause & MCAUSE_CODE_MASK) as u8
 }
 
+/// Minimum distance (in SYSTIMER ticks) between the counter and an armed
+/// alarm target: 10 µs at 16 MHz.
+///
+/// The P4 SYSTIMER comparator does not reliably raise `INT_RAW.target0` for
+/// a target that is already at or behind the counter when `COMP0_LOAD`
+/// lands. Reading the counter (`UNIT0_OP` update + `VALUE_VALID` handshake)
+/// and programming alarm 0 also takes ~72 ticks (≈4.5 µs). So a deadline due
+/// "now", or one less than ~64 ticks ahead, is in the past by the time the
+/// comparator sees it. If that alarm is lost, the executor sleeps in `wfi`
+/// forever. Measured on rev v1.3 silicon with
+/// `examples/dev/systimer_past_target.rs`.
+///
+/// The lead is comfortably above that latency so the re-check in
+/// `time_driver_irq::arm_next_locked` rarely has to retry. Firing up to
+/// 10 µs late is harmless: embassy timers only promise "not before".
+pub const MIN_ALARM_LEAD_TICKS: u64 = 10 * systimer::TICKS_PER_US;
+
+/// SYSTIMER alarm-0 target for an embassy deadline (`deadline_us`, 1 µs
+/// ticks), given the current counter value (`now_ticks`, 16 MHz ticks).
+///
+/// Returns the deadline converted to SYSTIMER ticks, clamped to at least
+/// [`MIN_ALARM_LEAD_TICKS`] past `now_ticks` so the comparator is sure to
+/// see the counter cross it. Firing slightly late is harmless, because
+/// embassy timers only promise "not before" the deadline.
+#[inline]
+pub const fn alarm_target_ticks(deadline_us: u64, now_ticks: u64) -> u64 {
+    let wanted = systimer::us_to_ticks(deadline_us);
+    let earliest = now_ticks.saturating_add(MIN_ALARM_LEAD_TICKS);
+    if wanted > earliest {
+        wanted
+    } else {
+        earliest
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::clic::CLIC_EXT_INTR_NUM_OFFSET;
+
+    /// A deadline already in the past must not be armed behind the counter.
+    #[test]
+    fn alarm_target_clamps_past_deadline_ahead_of_counter() {
+        let now_ticks = 16_000_000; // t = 1 s
+        let deadline_us = 999_000; // 1 ms ago
+        assert_eq!(
+            alarm_target_ticks(deadline_us, now_ticks),
+            now_ticks + MIN_ALARM_LEAD_TICKS
+        );
+    }
+
+    /// A deadline exactly "now" (the common race with 1 ms pollers) is clamped as well.
+    #[test]
+    fn alarm_target_clamps_deadline_equal_to_now() {
+        let now_ticks = 16_000_000;
+        assert_eq!(
+            alarm_target_ticks(1_000_000, now_ticks),
+            now_ticks + MIN_ALARM_LEAD_TICKS
+        );
+    }
+
+    /// A future deadline inside the lead window is clamped to the lead.
+    #[test]
+    fn alarm_target_clamps_deadline_within_lead() {
+        let now_ticks = 16_000_000;
+        // 1 µs ahead = 16 ticks, less than MIN_ALARM_LEAD_TICKS (160).
+        assert_eq!(
+            alarm_target_ticks(1_000_001, now_ticks),
+            now_ticks + MIN_ALARM_LEAD_TICKS
+        );
+    }
+
+    /// A deadline comfortably in the future is armed exactly, with no added latency.
+    #[test]
+    fn alarm_target_keeps_future_deadline_exact() {
+        let now_ticks = 16_000_000;
+        let deadline_us = 1_001_000; // 1 ms ahead, well beyond the lead
+        assert_eq!(
+            alarm_target_ticks(deadline_us, now_ticks),
+            systimer::us_to_ticks(deadline_us)
+        );
+    }
+
+    /// The target is never at or behind the counter, for any deadline.
+    #[test]
+    fn alarm_target_is_always_strictly_ahead_of_counter() {
+        for now_ticks in [0u64, 1, 15, 16_000_000, 0x000F_FFFF_FFFF_FFF0] {
+            let now_us = now_ticks / systimer::TICKS_PER_US;
+            for deadline_us in [0u64, 1, now_us, now_us + 1, now_us + 1000] {
+                assert!(alarm_target_ticks(deadline_us, now_ticks) > now_ticks);
+            }
+        }
+    }
+
+    #[test]
+    fn min_alarm_lead_covers_measured_arm_latency() {
+        // ~72 ticks measured for now_ticks() + arm_alarm0() on rev v1.3.
+        assert_eq!(MIN_ALARM_LEAD_TICKS, 160);
+        assert!(MIN_ALARM_LEAD_TICKS > 2 * 72);
+    }
 
     #[test]
     fn cpu_int_line_systimer_is_one() {

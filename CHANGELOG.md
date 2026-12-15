@@ -8,6 +8,18 @@ the first 0.x tag ships to crates.io.
 
 ## [Unreleased]
 
+### Fixed
+- **`p4-time-driver-irq`: lost wakeups with short or colliding timers.**
+  `arm_next_locked` armed SYSTIMER alarm 0 at the next deadline without
+  making sure it was still ahead of the counter. Reading the counter and
+  arming takes ~4.5 µs on rev v1.3, and the comparator does not reliably
+  fire for a target at or behind the counter, so a deadline due "now" was
+  lost and the executor slept in `wfi` forever. The target is now clamped
+  to at least `MIN_ALARM_LEAD_TICKS` (10 µs) ahead, and re-checked after
+  arming (retrying if the counter overtook it). New dev examples:
+  `systimer_past_target` (comparator repro) and `embassy_irq_short_timers`
+  (stalls on 0.1.0, passes with the fix).
+
 ### Release readiness — 0.1.0 pre-flight (2026-04-29)
 - **`cargo package` clean.** 45 files, 120 KB compressed; `cargo package
   --no-verify` succeeds.
