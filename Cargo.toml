@@ -237,6 +237,20 @@ bench = false
 required-features = ["p4-example", "p4-time-driver-irq", "dev-examples"]
 
 [[example]]
+name = "systimer_past_target"
+path = "examples/dev/systimer_past_target.rs"
+test = false
+bench = false
+required-features = ["p4-example", "dev-examples"]
+
+[[example]]
+name = "embassy_irq_short_timers"
+path = "examples/dev/embassy_irq_short_timers.rs"
+test = false
+bench = false
+required-features = ["p4-example", "p4-time-driver-irq", "dev-examples"]
+
+[[example]]
 name = "embassy_tcp_stress_irq"
 path = "examples/dev/embassy_tcp_stress_irq.rs"
 test = false

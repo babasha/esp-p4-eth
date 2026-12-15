@@ -168,8 +168,8 @@ cargo build --no-default-features \
 
 ### Dev / bring-up (`examples/dev/`, requires `dev-examples` feature)
 
-`mdio_test`, `phy_probe`, `clk_dump`, `systimer_probe`, `clic_irq_smoke`,
-`embassy_smoke`, `embassy_irq_smoke`, `embassy_time_smoke`, polling
+`mdio_test`, `phy_probe`, `clk_dump`, `systimer_probe`, `systimer_past_target`,
+`clic_irq_smoke`, `embassy_smoke`, `embassy_irq_smoke`, `embassy_irq_short_timers`, `embassy_time_smoke`, polling
 `embassy_tcp_echo` / `embassy_udp_echo`, `embassy_tcp_stress_irq`,
 `phy_init_diag` (cold-boot diagnostic, requires `phy-init-debug` feature),
 plus `soak_driver.py` host-side companion for `embassy_tcp_soak`.

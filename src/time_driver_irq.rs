@@ -34,8 +34,8 @@ pub static EMAC_IRQ_RX: AtomicU32 = AtomicU32::new(0);
 pub static EMAC_IRQ_TX: AtomicU32 = AtomicU32::new(0);
 
 use crate::time_driver_irq_logic::{
-    is_async_irq, mcause_code, CPU_INT_LINE_EMAC, CPU_INT_LINE_SYSTIMER, EMAC_SBD_CLIC_INDEX,
-    SYSTIMER_TARGET0_CLIC_INDEX,
+    alarm_target_ticks, is_async_irq, mcause_code, CPU_INT_LINE_EMAC, CPU_INT_LINE_SYSTIMER,
+    EMAC_SBD_CLIC_INDEX, SYSTIMER_TARGET0_CLIC_INDEX,
 };
 use crate::{clic, dma::Dma, regs, systimer};
 
@@ -66,16 +66,30 @@ embassy_time_driver::time_driver_impl!(
 /// Drain expired wakers, then arm SYSTIMER alarm 0 for the next deadline,
 /// or disarm if no timers are queued. Must be called under the queue
 /// `critical_section`.
+///
+/// The comparator does not reliably fire for a target at or behind the
+/// counter, and arming takes ~4.5 µs (see
+/// [`MIN_ALARM_LEAD_TICKS`](crate::time_driver_irq_logic::MIN_ALARM_LEAD_TICKS)),
+/// so the target is clamped ahead of "now". If the counter has still reached
+/// it once the alarm is programmed, the loop drains whatever just expired and
+/// arms again, instead of leaving the executor with no wakeup. A target still
+/// ahead of the counter after arming always fired in testing.
 fn arm_next_locked(q: &mut Queue) {
-    let now_us = systimer::now_us();
-    let next_us = q.next_expiration(now_us);
-    if next_us == u64::MAX {
-        systimer::disarm_alarm0();
-        return;
+    loop {
+        let now_us = systimer::now_us();
+        let next_us = q.next_expiration(now_us);
+        if next_us == u64::MAX {
+            systimer::disarm_alarm0();
+            return;
+        }
+        // SYSTIMER ticks at 16 MHz, embassy-time runs at 1 MHz. Convert, and
+        // keep the target strictly ahead of the counter.
+        let target_ticks = alarm_target_ticks(next_us, systimer::now_ticks());
+        systimer::arm_alarm0(target_ticks);
+        if systimer::now_ticks() < target_ticks {
+            return;
+        }
     }
-    // SYSTIMER ticks at 16 MHz, embassy-time runs at 1 MHz — convert.
-    let target_ticks = systimer::us_to_ticks(next_us);
-    systimer::arm_alarm0(target_ticks);
 }
 
 /// Initialize the IRQ-driven time driver. Must be called once during boot,
